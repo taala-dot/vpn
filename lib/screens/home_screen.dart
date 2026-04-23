@@ -1,12 +1,25 @@
-// lib/screens/home_screen.dart
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/vpn_provider.dart';
 import '../widgets/connect_button.dart';
 import '../widgets/status_card.dart';
 
-class HomeScreen extends StatelessWidget {
+class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
+
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  @override
+  void initState() {
+    super.initState();
+
+    Future.microtask(() {
+      context.read<VpnProvider>().initialize();
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -51,6 +64,7 @@ class HomeScreen extends StatelessWidget {
                         );
                         return;
                       }
+
                       if (vpn.status == VpnStatus.connected) {
                         await vpn.disconnect();
                       } else {

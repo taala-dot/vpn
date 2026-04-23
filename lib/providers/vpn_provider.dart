@@ -1,4 +1,3 @@
-// lib/providers/vpn_provider.dart
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:wireguard_flutter/wireguard_flutter.dart';
@@ -17,10 +16,12 @@ class VpnProvider extends ChangeNotifier {
 
   VpnStatus _status = VpnStatus.disconnected;
   ConnectionStats _stats = const ConnectionStats();
+
   StreamSubscription<VpnStage>? _stageSub;
   Timer? _clockTimer;
   Timer? _statusCheckTimer;
   Timer? _speedTimer;
+
   DateTime? _connectedAt;
   int _lastTx = 0;
   int _lastRx = 0;
@@ -29,6 +30,9 @@ class VpnProvider extends ChangeNotifier {
 
   VpnStatus get status => _status;
   ConnectionStats get stats => _stats;
+
+  bool get isConnected => _status == VpnStatus.connected;
+  bool get isConnecting => _status == VpnStatus.connecting;
 
   String get activeSelectionName {
     final cfg = _configProvider.activeConfig;
@@ -42,8 +46,18 @@ class VpnProvider extends ChangeNotifier {
       _configProvider.activeConfig != null ||
       _serverProvider.activeServer != null;
 
+  // 🔥 ФИКС №1: initial state + stream
   Future<void> initialize() async {
+    // 1. получить реальный статус сразу
+    final stage = await VpnService.currentStage();
+    _onStageChange(stage);
+
+    // 2. подписка
+    _stageSub?.cancel();
     _stageSub = VpnService.statusStream.listen(_onStageChange);
+
+    // 3. fallback (если стрим тупит)
+    _statusCheckTimer?.cancel();
     _statusCheckTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
       await _checkRealStatus();
     });
@@ -67,6 +81,7 @@ class VpnProvider extends ChangeNotifier {
           notifyListeners();
         }
         break;
+
       case VpnStage.connecting:
       case VpnStage.waitingConnection:
       case VpnStage.authenticating:
@@ -78,11 +93,8 @@ class VpnProvider extends ChangeNotifier {
           notifyListeners();
         }
         break;
-      case VpnStage.disconnected:
-      case VpnStage.denied:
-      case VpnStage.exiting:
-      case VpnStage.noConnection:
-      case VpnStage.disconnecting:
+
+      default:
         if (_status != VpnStatus.disconnected) {
           _status = VpnStatus.disconnected;
           _stopTimers();
@@ -92,10 +104,10 @@ class VpnProvider extends ChangeNotifier {
           _stats = ConnectionStats(currentIp: _stats.currentIp);
           notifyListeners();
         }
-        break;
     }
   }
 
+  // 🔥 ФИКС №2: sync после connect
   Future<void> connect() async {
     VpnConfig? config = _configProvider.activeConfig;
     if (config == null) {
@@ -106,8 +118,14 @@ class VpnProvider extends ChangeNotifier {
 
     _status = VpnStatus.connecting;
     notifyListeners();
+
     try {
       await VpnService.connect(config);
+
+      // 🔥 ВАЖНО: синхронизируемся
+      await Future.delayed(const Duration(milliseconds: 500));
+      final stage = await VpnService.currentStage();
+      _onStageChange(stage);
     } catch (e) {
       _status = VpnStatus.disconnected;
       notifyListeners();
@@ -115,19 +133,15 @@ class VpnProvider extends ChangeNotifier {
     }
   }
 
+  // 🔥 ФИКС №3: sync после disconnect
   Future<void> disconnect() async {
     await VpnService.disconnect();
-    _status = VpnStatus.disconnected;
-    _stopTimers();
-    _connectedAt = null;
-    _lastTx = 0;
-    _lastRx = 0;
-    _stats = ConnectionStats(currentIp: _stats.currentIp);
-    notifyListeners();
+
+    final stage = await VpnService.currentStage();
+    _onStageChange(stage);
   }
 
   void _startTimers() {
-    // Таймер времени
     _clockTimer?.cancel();
     _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_connectedAt != null) {
@@ -138,7 +152,6 @@ class VpnProvider extends ChangeNotifier {
       }
     });
 
-    // Таймер скорости — каждые 2 секунды
     _speedTimer?.cancel();
     _speedTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
       await _updateTrafficStats();
@@ -147,13 +160,9 @@ class VpnProvider extends ChangeNotifier {
 
   Future<void> _updateTrafficStats() async {
     try {
-      // Замеряем трафик через количество байт переданных
-      // Используем HTTP запрос к небольшому файлу для замера скорости
-      final now = DateTime.now();
       final tx = _stats.bytesTransmitted;
       final rx = _stats.bytesReceived;
 
-      // Считаем скорость как разницу за 2 секунды
       final uploadSpeed = ((tx - _lastTx) / 2).clamp(0, double.infinity);
       final downloadSpeed = ((rx - _lastRx) / 2).clamp(0, double.infinity);
 
